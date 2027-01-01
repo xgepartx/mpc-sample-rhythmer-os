@@ -1,62 +1,93 @@
 diff --git a/.github/workflows/build.yml b/.github/workflows/build.yml
 new file mode 100644
-index 0000000..d3252be
+index 0000000..1d14f7d
 --- /dev/null
 +++ b/.github/workflows/build.yml
-@@ -0,0 +1,53 @@
-+# Builds Rhythmer OS for the MPC Sample (Linux ARM64) on GitHub's free arm64
-+# runners and uploads the binary as an artifact. One tweak may be needed on the
-+# first run: the dependency layout follows docs/BUILD-0.5.0.md.
+@@ -0,0 +1,84 @@
++# Builds RHYTHMER OS 0.5.0 for the MPC Sample on GitHub's free arm64 runner,
++# applies the mod patch, builds inside the author's Debian build images and
++# uploads the binary.
 +name: build arm64
 +
 +on:
 +  push:
-+    branches: [main, mod]
++    branches: [main]
 +  workflow_dispatch:
 +
 +jobs:
 +  build:
 +    runs-on: ubuntu-24.04-arm
-+    timeout-minutes: 90
++    timeout-minutes: 180
 +    steps:
-+      - uses: actions/checkout@v4
++      - name: Get this repo (the patch)
++        uses: actions/checkout@v4
 +
-+      - name: Install the build packages (base/tools/Dockerfile's list)
++      - name: Get the 0.5.0 source and apply the mod
 +        run: |
-+          sudo apt-get update
-+          sudo apt-get install -y build-essential python3 python3-pil python3-fonttools \
-+            libasound2-dev libdbus-1-dev libpipewire-0.3-dev nasm meson ninja-build pkg-config
++          git clone --depth 1 --recurse-submodules --shallow-submodules https://github.com/JazzyRhythmer/mpc-sample-rhythmer-os.git source
++          cd source
++          git apply --verbose ../mod.patch
 +
-+      - name: Place the pinned dependencies under runtime/build/deps
++      - name: Prepare the pinned dependencies (skip notes' TensorFlow model)
 +        run: |
-+          mkdir -p runtime/build/deps
-+          for d in JUCE clap rubik fonts spleeterrt openblas; do
-+            if [ -d "third_party/runtime/$d" ]; then
-+              ln -s "$GITHUB_WORKSPACE/third_party/runtime/$d" "runtime/build/deps/$d"
-+            fi
-+          done
-+          ls runtime/build/deps
++          python3 - <<'EOF'
++          from pathlib import Path
++          import importlib.util
++          spec = importlib.util.spec_from_file_location("rhythmer_deps", "src/rhythmer/dependencies.py")
++          m = importlib.util.module_from_spec(spec)
++          spec.loader.exec_module(m)
++          m.prepare_clap(".")
++          m.prepare_stems(".")
++          m.prepare_quickjs(".")
++          m.prepare_schwung(".")
++          folder = Path(".") / "build/deps/rubik"
++          folder.mkdir(parents=True, exist_ok=True)
++          for name, (remote, digest) in m.FILES.items():
++              m.fetch(m.BASE + remote, folder / name, digest, "Rubik " + name)
++          for face, (remote, digest, licence) in m.FACES.items():
++              folder = Path(".") / "build/deps/fonts" / face
++              folder.mkdir(parents=True, exist_ok=True)
++              base = f"https://raw.githubusercontent.com/google/fonts/{m.REVISION}/ofl/{face}/"
++              m.fetch(base + remote, folder / "face.ttf", digest, face)
++              m.fetch(base + "OFL.txt", folder / "OFL.txt", licence, face + " OFL.txt")
++          spec2 = importlib.util.spec_from_file_location("gen_pixel_font", Path(".") / "tools/gen_pixel_font.py")
++          m2 = importlib.util.module_from_spec(spec2)
++          spec2.loader.exec_module(m2)
++          m2.prepare(".")
++          print("deps ready")
++          EOF
++        working-directory: source/runtime
 +
-+      - name: Prepare fonts and the support pack
-+        run: python3 src/rhythmer/dependencies.py
-+        working-directory: runtime
-+
-+      - name: Build
-+        run: make -j"$(nproc)" RHYTHMER_VERSION=0.5.0 build/rhythmer
-+        working-directory: runtime
-+
-+      - name: Strip and pack
++      - name: Relax the two warnings GCC 15 makes fatal (requires as a field, a memmove false positive)
 +        run: |
-+          cp build/rhythmer sample-base
-+          strip sample-base
-+          sha256sum sample-base | cut -d' ' -f1 > sample-base.sha256
-+          tar czf rhythmer-arm64.tar.gz sample-base sample-base.sha256
-+        working-directory: runtime
++          sed -i 's/-Wall -Wextra -Werror/-Wall -Wextra -Werror -Wno-error=c++20-compat -Wno-error=stringop-overflow/g' source/runtime/base/base.mk source/runtime/Makefile
++          grep -c 'Wno-error' source/runtime/base/base.mk source/runtime/Makefile
++
++      - name: Build the author's images (Debian bookworm, as docs/BUILD-0.5.0.md says)
++        run: |
++          docker build -t sample-base-builder -f source/runtime/base/tools/Dockerfile source/runtime/base
++          docker build -t rhythmer-builder -f source/runtime/tools/plugin_support/Dockerfile source/runtime
++
++      - name: Build Rhythmer inside the image
++        run: |
++          docker run --rm -v "$GITHUB_WORKSPACE/source":/source -w /source/runtime rhythmer-builder sh -ec '
++            mkdir -p build/deps
++            ln -sfn /source/third_party/runtime/JUCE build/deps/JUCE
++            echo "=== what make sees ==="
++            ls -la build/deps/ | head
++            ls build/deps/JUCE/modules | head -3
++            echo "=== building ==="
++            make -j"$(nproc)" RHYTHMER_VERSION=0.5.0 build/rhythmer
++            cp build/rhythmer sample-base
++            sha256sum sample-base > sample-base.sha256
++            tar czf rhythmer-arm64.tar.gz sample-base sample-base.sha256
++          '
 +
 +      - uses: actions/upload-artifact@v4
 +        with:
 +          name: rhythmer-arm64
-+          path: runtime/rhythmer-arm64.tar.gz
++          path: source/runtime/rhythmer-arm64.tar.gz
++          if-no-files-found: error
 diff --git a/docs/MOD_ARP_WALK_AND_CHANCE.md b/docs/MOD_ARP_WALK_AND_CHANCE.md
 new file mode 100644
 index 0000000..fd14851
@@ -186,8 +217,97 @@ index 0000000..fd14851
 +   and each note's chance shows on Step Edit.
 +5. **Nothing else moved**: the kit's pads, the mixer, the input's aux
 +   processing (the GRIND chain), saving and reopening a project.
+diff --git a/docs/MOD_TRACK_SWITCH.md b/docs/MOD_TRACK_SWITCH.md
+new file mode 100644
+index 0000000..6a19cb9
+--- /dev/null
++++ b/docs/MOD_TRACK_SWITCH.md
+@@ -0,0 +1,54 @@
++# Track switch on PAD BANK (mod)
++
++Makes **PAD BANK** pick tracks quickly, and **SHIFT** + **PAD BANK** do what
++PAD BANK did before (the page's bank). Built on the reviewed runtime source;
++no engine or project-file format changes.
++
++## What it does
++
++| Control | Does |
++| --- | --- |
++| **PAD BANK** (tap) | The next used track, round the 16. The notice shows `Track N`. With no other used track it goes to the next track by number (so a new project can be filled from the type cards). |
++| **SHIFT** + **PAD BANK** (tap) | The page's bank, forward, as a plain PAD BANK tap did on 0.5.0. |
++| **PAD BANK** held + pad | Any track 1–16, as before (empty ones too). |
++| **PAD BANK** held + wheel or **−** / **+** | The bank before or after, as before. |
++
++What SHIFT + PAD BANK steps, page by page (all unchanged from 0.5.0's plain
++tap):
++
++| Page | SHIFT + PAD BANK |
++| --- | --- |
++| Stage, kit track (and Drums / Prog layouts) | The kit's bank A–H (Drums A–D, Prog A–C); notice `Bank X` |
++| Stage, Roll on a synth | The pads an octave up (held PAD BANK + wheel / − / + goes up or down) |
++| Sequences, Patterns, Scenes; SEQ held | The bank of patterns A–H |
++| Song (stock profile) | The bank of patterns A–H |
++| Song | Every lane, or the selected track's again |
++| Pad FX | The next bank of punches |
++| Mixer | The tracks, or the submixes, buses, input and master |
++| Chop | The next 16 slices (TO PADS sheet: where the slices start) |
++| Step Edit, sounds on the pads | The bank of sounds |
++| Time Correct with **B2 GROOVE** held | The bank of grooves/patterns |
++
++Selecting an empty track (the no-other-used-track fallback) on Stage opens its
++new-track type cards, as picking it with PAD BANK held does; on the Mixer it
++stays on the mixer.
++
++The stock profile (`app_profile().stock_controls`, the separate stock-style
++app built from this code) keeps a plain tap stepping the bank, SHIFT the
++previous one.
++
++## Changed files
++
++- `runtime/src/rhythmer/shell/pad_bank.cpp`, `pad_bank.h`: the tap split into
++  `step_pad_bank(c, way)` (all the old branches, now SHIFT + tap in Rhythmer)
++  and `next_track(c)` (next used track; notice `Track N`); Roll octave on a
++  synth also on held PAD BANK + wheel / − / +.
++- `runtime/src/rhythmer/pages/roll_page.cpp`, `pages/pages.h`,
++  `runtime/src/rhythmer/shell/mixer_channels.h`, `ui_state.h`: comments.
++- `docs/`: the pages that named PAD BANK's bank tap now say SHIFT + PAD BANK.
++
++## Install
++
++The same ARM64 `sample-base` as the ARP mod, at
++`autorun/mods/Rhythmer/autorun/rhythmer/sample-base` on the card (keep
++`SHA256SUMS` beside it in step with the new file).
+diff --git a/docs/basics.md b/docs/basics.md
+index efea652..c6cbd56 100644
+--- a/docs/basics.md
++++ b/docs/basics.md
+@@ -224,7 +224,7 @@ it is held.
+ 
+ - On a kit page, the pads mute kit pads.
+ - On other pages, the pads mute tracks.
+-- On the mixer's second row (**PAD BANK**), the pads mute submixes and
++- On the mixer's second row (**SHIFT** + **PAD BANK**), the pads mute submixes and
+   buses.
+ - **SHIFT** + pad solos.
+ - **SHIFT** + **MUTE** unmutes everything.
+diff --git a/docs/coming-from-the-stock-mpc-sample.md b/docs/coming-from-the-stock-mpc-sample.md
+index 4714b3c..3968905 100644
+--- a/docs/coming-from-the-stock-mpc-sample.md
++++ b/docs/coming-from-the-stock-mpc-sample.md
+@@ -25,8 +25,9 @@ stock app's pages plus tracks, plug-ins, the mixer and Song (see
+ - The **SHIFT** + pad jobs printed under the pads work as on the stock app.
+   The one change is **Pad 8**: it opens Settings, and MIDI Config is one of
+   its pages.
+-- A kit has 128 pads in 8 banks (A–H). Press **PAD BANK** for the next bank
+-  and **SHIFT** + **PAD BANK** for the previous one.
++- A kit has 128 pads in 8 banks (A–H). Press **SHIFT** + **PAD BANK** for the
++  next bank; with **PAD BANK** held, the wheel or **−** / **+** steps either
++  way. **PAD BANK** alone picks the next used track.
+ - A kit's pad pages are the stock Sample mode pages: Trim, Tune, Amp Env,
+   Play, Mix, Filter and Filt Env. The knobs do the same jobs. On Stage they
+   are grouped by what they do: Trim, Tune and Amp Env on **B1**; Play on
 diff --git a/docs/instrument-and-midi-tracks.md b/docs/instrument-and-midi-tracks.md
-index 7141c57..c991984 100644
+index 7141c57..64648cf 100644
 --- a/docs/instrument-and-midi-tracks.md
 +++ b/docs/instrument-and-midi-tracks.md
 @@ -38,11 +38,16 @@ On Rhythmer's bundled instruments, PRESETS exposes the engine's main sound contr
@@ -210,6 +330,188 @@ index 7141c57..c991984 100644
  ![ARP](../images/screens/stagearp.png)
  
  **CHORD**: one pad plays a chord from the scale. **K1** type (Triad, Dia 7,
+@@ -291,7 +296,7 @@ to 48 chords, 16 in each of pad banks A to C.
+ 1. Hold **SAMPLE** on an instrument track to see **Keys**.
+ 2. Turn **K3** to **Prog**.
+ 3. Turn the encoder to select a progression. Its name shows on the screen.
+-4. Play the pads. Press **PAD BANK** for banks B and C.
++4. Play the pads. Press **SHIFT** + **PAD BANK** for banks B and C.
+ 
+ The chord marked as the root in the file is in the track's colour. A pad
+ with no chord is dark.
+@@ -303,7 +308,7 @@ with no chord is dark.
+ | **K2** | Voicing: File (as in the file), Close, Open or Spread |
+ | **K3** | Layout |
+ | **−** / **+** | Octave |
+-| **PAD BANK** | Banks A–C |
++| **SHIFT** + **PAD BANK** | Banks A-C |
+ 
+ Rhythmer looks for progressions in these folders on the SD card:
+ 
+diff --git a/docs/kits-and-sampling.md b/docs/kits-and-sampling.md
+index 338d0b5..1729d36 100644
+--- a/docs/kits-and-sampling.md
++++ b/docs/kits-and-sampling.md
+@@ -252,7 +252,7 @@ A bank file saves one bank of 16 pads, with their settings and effects.
+ 
+ - To save the bank in view: open the sample browser and press **SHIFT** +
+   **SAMPLE SELECT**. Name the bank. It is saved in `Rhythmer/Samples/Banks`.
+-- To load a bank: select the bank with **PAD BANK**, then push the encoder
++- To load a bank: select the bank with **SHIFT** + **PAD BANK**, then push the encoder
+   on a bank file (the stacked-layers icon) in the browser.
+ 
+ ![Bank files in the browser](../images/screens/banks.png)
+@@ -265,7 +265,7 @@ are loaded: the other pads and banks of your kit stay as they are.
+ 
+ ![LOAD KIT](../images/screens/samplesloadkit.png)
+ 
+-1. Select bank C with **PAD BANK**.
++1. Select bank C with **SHIFT** + **PAD BANK**.
+ 2. Press **SAMPLE SELECT**, move to the MPC kit and push the encoder.
+    **LOAD KIT** opens. **BANK C** reads `from A · 16 pads`: the kit's first
+    filled bank goes into the bank in view.
+@@ -303,7 +303,7 @@ to go back to **TRIM**. Chop does not work on a sampled instrument.
+ | **SHIFT** + encoder | Move that cut to the next or previous hit. |
+ | **−** / **+** | The slice before / after. |
+ | **SHIFT** + **K1** / **K2** | Zoom in at the slice's start / end. |
+-| **PAD BANK** | The next 16 slices on the pads (A: 1–16, B: 17–32, up to D). **SHIFT** + **PAD BANK**: the 16 before. |
++| **SHIFT** + **PAD BANK** | The next 16 slices on the pads (A: 1–16, B: 17–32, up to D). With **PAD BANK** held, the wheel or **−** / **+** steps either way. |
+ | **B1** (**CANCEL**) | Leave without changing the pads. |
+ | **B3** (**TO PADS**) | Put the slices on pads, as Poly, Mono, Thru or Kit, with a pattern of them. |
+ | **SHIFT** + **B1** (**EXTRACT**) | Save the slice as a new file in `Rhythmer/Samples/Edits` and put it on the next empty pad. **SHIFT** + **ERASE** does the same. |
+@@ -467,7 +467,7 @@ Sample. The kit's pads stay as they are: no pad is taken for a slice.
+ 2. Press **SEQ RECORD**, then **PLAY**.
+ 3. Tap the slice pads. Each slice plays with the pad's own sound (tune,
+    envelope, filter, effects) and is recorded as a note of that pad. A note is
+-   as long as you hold its pad. **PAD BANK** reaches slices 17–64.
++   as long as you hold its pad. **SHIFT** + **PAD BANK** reaches slices 17-64.
+ 4. Press **SEQ RECORD** again to stop recording.
+ 
+ While Seq Record is off or the transport is stopped, the pads only play the
+diff --git a/docs/mixer-and-effects.md b/docs/mixer-and-effects.md
+index 542ee0c..84cc3ba 100644
+--- a/docs/mixer-and-effects.md
++++ b/docs/mixer-and-effects.md
+@@ -80,7 +80,7 @@ when you pick another channel.
+ | Hold **−** | The strips. |
+ | **SHIFT** + **−** / **+** | Undo / redo, as on every page. |
+ | Fader | The level of the selected channel. |
+-| **PAD BANK** | The tracks, or the submixes, buses, input and master (see [Submixes, buses, input and master](#submixes-buses-input-and-master)). |
++| **SHIFT** + **PAD BANK** | The tracks, or the submixes, buses, input and master (see [Submixes, buses, input and master](#submixes-buses-input-and-master)). |
+ | **MUTE** | As printed. Held or latched: a pad mutes its channel, **SHIFT** + pad solos it. **SHIFT** + **MUTE**: unmute all. On FX, a tap turns the lit effect off or on. |
+ | **ERASE** + pad | Clear that track (asks first). |
+ | **ERASE** | On FX: remove the lit effect. **SHIFT** + **ERASE** copies it. |
+@@ -155,9 +155,9 @@ off or on.
+ 
+ ### Submixes, buses, input and master
+ 
+-Press **PAD BANK** for the second row: the eight submixes on pads 1–8, the
++Press **SHIFT** + **PAD BANK** for the second row: the eight submixes on pads 1–8, the
+ buses A–D on pads 9–12, the input on pad 15 and the master on pad 16. Press
+-**PAD BANK** again for the tracks. Hold **PAD BANK** and press a pad to
++**SHIFT** + **PAD BANK** again for the tracks. Hold **PAD BANK** and press a pad to
+ select a track and see the tracks again.
+ 
+ ![A submix](../images/screens/mixersub.png)
+@@ -230,7 +230,7 @@ the same bus and add up.
+ ### Example: one reverb for snare and hat, kick dry
+ 
+ 1. Put the reverb on bus A. Press **PAD FX** and **KNOB FX** together, press
+-   **PAD BANK**, then pad 9 (bus A). Push the encoder on **+** and choose a
++   **SHIFT** + **PAD BANK**, then pad 9 (bus A). Push the encoder on **+** and choose a
+    reverb.
+ 2. Press **SAMPLE** on the kit track for Stage. Press **B3** until
+    **SENDS** is lit.
+@@ -355,7 +355,7 @@ pattern is in: a row for each punch, where it sounds.
+ ![Pad FX](../images/screens/punch.png)
+ 
+ - 47 punches in three banks: the MPC's 16 in the stock order, then Rhythmer 1
+-  and Rhythmer 2. Press **PAD BANK** or **−** / **+** to change the bank.
++  and Rhythmer 2. Press **SHIFT** + **PAD BANK** or **−** / **+** to change the bank.
+   The header names the bank.
+ - On Rhythmer's punches, **K1** sets the depth, **K2** the **SNAP** grid and
+   **K3** the tail. An MPC punch has its own **K1**–**K3**; with **SHIFT**,
+diff --git a/docs/sequencing.md b/docs/sequencing.md
+index f21184c..a3059e5 100644
+--- a/docs/sequencing.md
++++ b/docs/sequencing.md
+@@ -77,7 +77,7 @@ Push the encoder to put every track back. The pads light as the cells.
+ | Encoder | Select the previous / next track. |
+ | **SHIFT** + encoder | Move the playhead by one grid step. Stopped, this sets where **SHIFT** + **PLAY** continues from. |
+ | Encoder push | Launch the sequence in hand again: every track goes back to the pattern it keeps. |
+-| **PAD BANK** | Pattern bank A–H. The bank LEDs show it. |
++| **PAD BANK** | Next used track. **SHIFT** + **PAD BANK**: pattern bank A-H. The bank LEDs show it. |
+ | **−** / **+** | Select the previous / next track. |
+ | **K1** | Pattern length: Free, 1, 2, 4 … 128 bars. **Free** is there for an empty pattern: the first take sets the length (see [Free length](#free-length)). **SHIFT**: the length in 16th notes, 1 to 64 (up to four bars of 4/4). The card shows a length that is not whole bars as 16ths: **7/16**. Notes past a shorter length are kept and play again when the pattern is longer. |
+ | **K2** | Grid (Q): 1/4 to 1/64, with triplets. **SHIFT**: time signature. |
+@@ -132,7 +132,7 @@ on Patterns:
+   pattern. The encoder sets the tempo. Push it to switch between whole BPM
+   and tenths.
+ - **B1**–**B3** open Sequences, Roll and Motion.
+-- **PAD BANK** steps the bank A–H (**SHIFT**: back).
++- **SHIFT** + **PAD BANK** steps the bank A–H (Pad Bank alone: the next used track).
+ - **SEQ RECORD** starts a new take in the track's next empty pattern.
+ - **SAMPLE RECORD** freezes or thaws patterns. See
+   [Freeze a track](tracks.md#freeze-a-track).
+@@ -232,8 +232,9 @@ Roll is a piano roll. On a kit, each row is a pad.
+   on to the next step. **−** / **+** walk the chord in the step, then move
+   the cursor's pitch a semitone.
+ - The note under the cursor is white and named in the header.
+-- A pad writes a note at the cursor, one step long. **PAD BANK** moves the
+-  pads up an octave (**SHIFT**: down).
++- A pad writes a note at the cursor, one step long. **SHIFT** + **PAD BANK**
++  moves the pads up an octave; the wheel or **−** / **+** while **PAD BANK**
++  is held moves them up or down.
+ - **K1** length, **K2** velocity, **K3** chance of the note under the cursor.
+   **SHIFT** + **K1**: nudge the note early or late.
+ - Hold a pad on the note under the cursor and turn **K1**–**K3** to lock
+@@ -540,7 +541,8 @@ pattern: what the pattern does after it has played for a while.
+ **SEQ** opens **Sequences**. On Patterns, press **B1**.
+ 
+ - The pads are the bank's 16 sequences, laid out as the pads. Press a pad
+-  to launch its sequence at the next bar. **PAD BANK** steps the bank.
++  to launch its sequence at the next bar. **SHIFT** + **PAD BANK** steps the
++  bank (Pad Bank alone: the next used track).
+ - A cell is tinted when the sequence keeps patterns, and plain when it keeps
+   nothing (it is new). A dash marks a sequence that keeps only silence: every
+   track off or on an empty pattern.
+diff --git a/docs/shortcut-tables.md b/docs/shortcut-tables.md
+index 67e6518..7458b54 100644
+--- a/docs/shortcut-tables.md
++++ b/docs/shortcut-tables.md
+@@ -10,7 +10,7 @@ Previous: [Exit and troubleshooting](exit-and-troubleshooting.md) · [Contents](
+ | **SEQ** | Sequences, Patterns, Roll or Motion, the last open on the track; on one of them, Sequences. Held: the pads launch the selected track's patterns (**SHIFT** + pad: a sequence on every track), the encoder sets the tempo, **B1**–**B3** open Sequences, Roll and Motion. | Step Edit; again, back |
+ | **PAD FX** | Pad FX. With **KNOB FX**: the mixer. | Flex Beat |
+ | **KNOB FX** | Knob FX mode on or off. With **PAD FX**: the mixer. | Effect chains, from the track's (on the mixer, the selected channel's); again, the next along |
+-| **PAD BANK** | Tap: next bank (on Sequences and Patterns, and with **SEQ** held: the bank of patterns; on Pad FX: the other bank of punches; on Chop: the next 16 slices; on Roll of a keygroup, plug-in or MIDI track: the pads an octave up). A hold never changes the bank. On the mixer: the tracks, or the submixes, buses, input and master. Held + pad: select a track; **K1**–**K3**: its level, pan and send A. Held + **B1**: the mixer on the tracks. Held + **B2** / **B3**: move or copy a track. Held + **ERASE** + pad: clear a track. | Previous bank (on Roll: the octave down) |
++| **PAD BANK** | Tap: next used track, round the 16 (an empty project: the next track, to make one; the notice shows **Track N**). Held + pad: select a track; **K1**–**K3**: its level, pan and send A. Held + **B1**: the mixer on the tracks. Held + **B2** / **B3**: move or copy a track. Held + **ERASE** + pad: clear a track. Held + wheel or **−** / **+**: the bank before or after | Next bank (on Sequences and Patterns, and with **SEQ** held: the bank of patterns; on Pad FX: the other bank of punches; on Chop: the next 16 slices; on Roll of a keygroup, plug-in or MIDI track: the pads an octave up; on the mixer: the tracks, or the submixes, buses, input and master). A hold never changes the bank. |
+ | **ERASE** | Alone: erase the selection (on Song, the clip; in the sample browser and the plug-in picker, delete the file or folder from the card). Held + pad, knob, step or fader: erase it, or set it back. Held + an empty kit pad: close the gap. Held + **SEQ RECORD** on a kit: erase the selected pad's notes. Held + **CHOP** on Chop: take every cut out. | Copy |
+ | **NOTE REPEAT** | Tap to latch, hold for momentary. On Roll: ratchet the marked notes. On Song: repeat the clip to the next marker. | On Roll and Step Edit: write the arpeggio as notes |
+ | **CHOP** | Chop the last pad; on Chop, back to Trim. On Roll and Step Edit: split the notes. On Song: split the clip. | Note On / One Shot. On Roll and Step Edit: legato. |
+diff --git a/docs/tracks.md b/docs/tracks.md
+index 844b50c..b5bd10e 100644
+--- a/docs/tracks.md
++++ b/docs/tracks.md
+@@ -4,13 +4,17 @@ Previous: [Basics](basics.md) · [Contents](../GUIDE.md) · Next: [Kits and samp
+ 
+ ## Select a track
+ 
+-Hold **PAD BANK** and press a pad. This works on any page. Pad 1 is track 1.
++Tap **PAD BANK**: the next used track, round the 16. The notice shows
++**Track N**. With no other used track it goes to the next one by number, so a
++new project can be filled from the types. Hold **PAD BANK** and press a pad to
++pick any track (empty ones too). This works on any page. Pad 1 is track 1.
+ To see the tracks side by side, open the [mixer](mixer-and-effects.md#the-mixer):
+ its pads select tracks too.
+ 
+ While **PAD BANK** is held the pads are the tracks, and the screen stays on
+ the page you are on. Only the keys change: **TRACKS**, **MOVE** and
+-**COPY**. Holding **PAD BANK** never changes the bank; only a tap does.
++**COPY**. Holding **PAD BANK** never changes the bank; **SHIFT** + **PAD
++BANK** does (see [Shortcut tables](shortcut-tables.md)).
+ **K1**–**K3** set the selected track's level, pan and send to bus A while
+ it is held, on any page.
+ 
 diff --git a/runtime/core/src/rhythmer/engine/arp.h b/runtime/core/src/rhythmer/engine/arp.h
 index 3a3da5d..2bd9668 100644
 --- a/runtime/core/src/rhythmer/engine/arp.h
@@ -415,6 +717,35 @@ index e3f5ac7..33def59 100644
      case Kind::ArpHold: c.label = "HOLD"; c.value = b.value ? "On" : "Off"; break;
      case Kind::ArpOn: c.label = "ARP"; c.value = b.value ? "On" : "Off"; break;
      case Kind::ChordOn: c.label = "CHORD"; c.value = b.value ? "On" : "Off"; break;
+diff --git a/runtime/src/rhythmer/pages/pages.h b/runtime/src/rhythmer/pages/pages.h
+index 6271467..d6ca2f9 100644
+--- a/runtime/src/rhythmer/pages/pages.h
++++ b/runtime/src/rhythmer/pages/pages.h
+@@ -22,7 +22,7 @@ void song_copy_part(Context& c);                   // the Menu on Song: the part
+ // The clip on lane `from_track` at bar `from_bar` copied onto lane `to_track` at `to_bar` (a device's Copy held + two
+ // pads); onto another track's lane its pattern goes too, into that track's first empty one. False when none moved.
+ bool song_copy_clip(Context& c, unsigned from_track, unsigned from_bar, unsigned to_track, unsigned to_bar);
+-void song_view_all(Context& c);  // PAD BANK tap on Song: every lane at once, or the selected track's again (issue 60)
++void song_view_all(Context& c);  // Shift + PAD BANK tap on Song: every lane at once, or the selected track's again (issue 60)
+ // Erase tapped and Shift + Erase on the page in view (shell/erase_copy.h): a chain's effect in focus out, or again
+ // after itself; the project under Project's cursor deleted (asked first) or duplicated. False with nothing there.
+ bool chain_erase(Context& c);
+diff --git a/runtime/src/rhythmer/pages/roll_page.cpp b/runtime/src/rhythmer/pages/roll_page.cpp
+index d07c170..4b09879 100644
+--- a/runtime/src/rhythmer/pages/roll_page.cpp
++++ b/runtime/src/rhythmer/pages/roll_page.cpp
+@@ -19,8 +19,9 @@
+ // condition and mute as header icons. The view scrolls with the cursor a step
+ // at a time; past the rows' floor dots on the top and bottom edges mark notes
+ // above and below it. Pads write
+-// their note at the cursor, NEW NOTE long, or focus it; Pad Bank moves their
+-// octave (Shift: down). Erase tapped alone deletes the note in focus. Push
++// their note at the cursor, NEW NOTE long, or focus it; Shift + Pad Bank moves
++// their octave up (with Pad Bank held, the wheel or Minus / Plus either way).
++// Erase tapped alone deletes the note in focus. Push
+ // opens its sheet: Accent, Slide, Tie and Delete as cards, Accent lit. The
+ // wheel moves, Push does the card (the three switches stay open to see them
+ // change), B1 back; a pad or a pot closes it. With Seq Record on while
 diff --git a/runtime/src/rhythmer/shell/bindings.cpp b/runtime/src/rhythmer/shell/bindings.cpp
 index 356310b..125c1a7 100644
 --- a/runtime/src/rhythmer/shell/bindings.cpp
@@ -516,6 +847,19 @@ index ef9b15d..658491a 100644
      if (track.engine != EngineKind::Sampler) kinds |= stage_bit(StageKind::Sends);
      if (!app_profile().midi_fx) kinds |= stage_bit(StageKind::NoteFx); // an app without MIDI FX
      if (!plugin_screen_staged(ui, track)) kinds |= stage_bit(StageKind::PluginScreen);
+diff --git a/runtime/src/rhythmer/shell/mixer_channels.h b/runtime/src/rhythmer/shell/mixer_channels.h
+index 3c57904..ee2de8f 100644
+--- a/runtime/src/rhythmer/shell/mixer_channels.h
++++ b/runtime/src/rhythmer/shell/mixer_channels.h
+@@ -6,7 +6,7 @@
+ #include "rhythmer/shell/ui_state.h"
+ #include <array>
+ 
+-// The mixer's channels (docs/MIXER_PLAN.md, Controls): Pad Bank steps between two rows. The first is the sixteen
++// The mixer's channels (docs/MIXER_PLAN.md, Controls): Shift + Pad Bank steps between two rows. The first is the sixteen
+ // tracks, a pad each. The second holds the submixes on pads 1-8, the buses A-D on 9-12, the input on 15 and the
+ // master on 16 (13 and 14 hold nothing); Basic leaves the submixes out (decision 3). A channel is named by its strip
+ // number (model/project.h: tracks 0-15, buses 16-19, the master 20, the input 21, the submixes 22-29). Pure, for the
 diff --git a/runtime/src/rhythmer/shell/note_jobs.cpp b/runtime/src/rhythmer/shell/note_jobs.cpp
 index ab41304..5fdf760 100644
 --- a/runtime/src/rhythmer/shell/note_jobs.cpp
@@ -529,6 +873,120 @@ index ab41304..5fdf760 100644
          made = notes.size();
          return true;
      });
+diff --git a/runtime/src/rhythmer/shell/pad_bank.cpp b/runtime/src/rhythmer/shell/pad_bank.cpp
+index d2ecd94..d708a56 100644
+--- a/runtime/src/rhythmer/shell/pad_bank.cpp
++++ b/runtime/src/rhythmer/shell/pad_bank.cpp
+@@ -81,6 +81,45 @@ void step_octave(Context& c, int way) {
+     t.octave = int8_t(std::clamp(t.octave + way, 0, 7));
+     c.notice(ui::Icon::Keyboard, std::string("Pads ") + note_name(pad_note(c.project, t, 0).key) + "–" + note_name(pad_note(c.project, t, 15).key));
+ }
++
++// The page's bank, `way` steps on (the tap that stepped it before the mod, now Shift + Pad Bank; the stock app keeps
++// it on a plain tap). Every bank Pad Bank stepped stays here: pattern, groove, punch, mixer, Song all-lanes, Chop,
++// Step Edit sounds, the kit's A-H and Roll's octave.
++void step_pad_bank(Context& c, int way) {
++    auto& ui = c.ui;
++    if (ui.page == PageId::TimeCorrect && ui.tc_groove_held && !ui.seq_held) { step_groove_bank(c, way); return; } // B2 GROOVE held
++    if (ui.seq_held || ui.page == PageId::Patterns || ui.page == PageId::Scenes || (ui.page == PageId::Song && stock_song())) { step_pattern_bank(c, way); return; } // the patterns' bank (Seq's layer)
++    if (ui.page == PageId::Punch) { c.step_punch_bank(way); return; } // the next bank of punches
++    if (ui.page == PageId::Mixer) { ui.mixer_bank = ui.mixer_bank ? 0 : 1; return; } // the tracks, or the submixes, buses, input and master
++    if (ui.page == PageId::Song && !ui.song_export && !ui.jam_sheet) { song_view_all(c); return; } // issue 60: every lane, or the track's
++    if (ui.page == PageId::Chop && ui.sheet_open) { step_to_pads_bank(c, way); return; } // where TO PADS starts
++    if (ui.page == PageId::Chop) { step_slice_bank(c, way); return; } // the next sixteen slices
++    if (sounds_open(ui)) { sounds_bank_step(c, way); return; } // Step Edit's sounds on the pads: their bank
++    if (c.track().engine == EngineKind::Sampler || drum_pads(c.track()) || prog_pads(c.track())) {
++        step_bank(c, way);
++        if (!stock_controls()) say_bank(c); // the stock app shows nothing but the bank lights
++        return;
++    }
++    if (ui.page == PageId::Roll) step_octave(c, way); // Roll on a synth: −/+ are its pitch
++}
++
++// Pad Bank tapped (Rhythmer profile): the next track that is used, round the 16; with no other used track, the next one
++// by number, so a new project can be filled from the pads. An empty track picked (not on the mixer) opens its new
++// track cards, as picking it with Pad Bank held does.
++void next_track(Context& c) {
++    auto& ui = c.ui;
++    const unsigned from = ui.track % track_count;
++    unsigned next = (from + 1) % track_count;
++    for (unsigned i = 1; i < track_count; ++i) {
++        const unsigned t = (from + i) % track_count;
++        if (c.project.tracks[t].used()) { next = t; break; }
++    }
++    if (next == from) return;
++    c.select_track(next);
++    if (ui.page == PageId::Mixer) ui.mixer_bank = 0; // the mixer shows the track picked
++    else offer_new_track(c);
++    c.notice(ui::Icon::Bars, "Track " + std::to_string(next + 1));
++}
+ } // namespace
+ 
+ void step_slice_page(Context& c, int way) {
+@@ -106,21 +145,17 @@ void pad_bank_button(Context& c, bool pressed) {
+     if (!ui.pad_bank) return; // its press went elsewhere (a question took it): no step
+     ui.pad_bank = false;
+     if (!pad_bank_tap(ui, c.now)) return; // held (for a track, a jump, a copy, or just long): no step; only a tap steps
+-    if (ui.shift) ui.shift_used = true;
+-    if (ui.page == PageId::TimeCorrect && ui.tc_groove_held && !ui.seq_held) { step_groove_bank(c, ui.shift ? -1 : 1); return; } // B2 GROOVE held
+-    if (ui.seq_held || ui.page == PageId::Patterns || ui.page == PageId::Scenes || (ui.page == PageId::Song && stock_song())) { step_pattern_bank(c, ui.shift ? -1 : 1); return; } // the patterns' bank (Seq's layer)
+-    if (ui.page == PageId::Punch) { c.step_punch_bank(ui.shift ? -1 : 1); return; } // the next bank of punches
+-    if (ui.page == PageId::Mixer) { ui.mixer_bank = ui.mixer_bank ? 0 : 1; return; } // the tracks, or the submixes, buses, input and master
+-    if (ui.page == PageId::Song && !ui.song_export && !ui.jam_sheet) { song_view_all(c); return; } // issue 60: every lane, or the track's
+-    if (ui.page == PageId::Chop && ui.sheet_open) { step_to_pads_bank(c, ui.shift ? -1 : 1); return; } // where TO PADS starts
+-    if (ui.page == PageId::Chop) { step_slice_bank(c, ui.shift ? -1 : 1); return; } // the next sixteen slices
+-    if (sounds_open(ui)) { sounds_bank_step(c, ui.shift ? -1 : 1); return; } // Step Edit's sounds on the pads: their bank
+-    if (c.track().engine == EngineKind::Sampler || drum_pads(c.track()) || prog_pads(c.track())) {
+-        step_bank(c, ui.shift ? -1 : 1);
+-        if (!stock_controls()) say_bank(c); // the stock app shows nothing but the bank lights
++    if (stock_controls()) { // the stock app: a tap steps the bank, Shift the one before
++        if (ui.shift) ui.shift_used = true;
++        step_pad_bank(c, ui.shift ? -1 : 1);
++        return;
++    }
++    if (ui.shift) { // Shift + Pad Bank: the page's bank steps on (the wheel or −/+ while Pad Bank is held step either way)
++        ui.shift_used = true;
++        step_pad_bank(c, 1);
+         return;
+     }
+-    if (ui.page == PageId::Roll) step_octave(c, ui.shift ? -1 : 1); // Roll on a synth: −/+ are its pitch
++    next_track(c); // Pad Bank: the next track (docs/MOD_TRACK_SWITCH.md)
+ }
+ 
+ bool pad_bank_move(Context& c, int way) {
+@@ -134,6 +169,7 @@ bool pad_bank_move(Context& c, int way) {
+     else if (ui.page == PageId::Chop && ui.sheet_open) step_to_pads_bank(c, way);
+     else if (ui.page == PageId::Chop) step_slice_bank(c, way);
+     else if (c.track().engine == EngineKind::Sampler || drum_pads(c.track()) || prog_pads(c.track())) { step_bank(c, way); say_bank(c); }
++    else if (ui.page == PageId::Roll) step_octave(c, way); // Roll on a synth: up or down, as Shift + Pad Bank steps it up
+     else c.notice(ui::Icon::Ban, "No pad banks"); // banks: kit, Drums and Prog tracks
+     return true;
+ }
+diff --git a/runtime/src/rhythmer/shell/pad_bank.h b/runtime/src/rhythmer/shell/pad_bank.h
+index 6ff9b58..4eeb613 100644
+--- a/runtime/src/rhythmer/shell/pad_bank.h
++++ b/runtime/src/rhythmer/shell/pad_bank.h
+@@ -3,12 +3,14 @@
+ #pragma once
+ #include "rhythmer/shell/ui_state.h"
+ 
+-// Pad Bank (RHYTHMER_PARITY.md, phase 1c). A tap steps the selected kit to
+-// its next bank, A-H round (Shift: the previous one; on Punch the other bank
+-// of punches; on Chop the next sixteen slices; on the mixer its other row, shell/mixer_channels.h); with Seq held, the bank of patterns the pads launch. Held: a pad picks that track, Minus / Plus or the wheel jump
+-// banks (the screen stays the page's: Pad FX + Knob FX shows the tracks); B2 MOVE moves a whole track to another pad, B3 COPY (or Shift + Erase, as printed)
+-// copies one, Erase + pad clears one (shell/track_copy.cpp). One job a tap, acted on release: no
+-// double tap. MIDI thread. (The Tracks page itself: Pad FX + Knob FX, shell/mix_hub.h.)
++// Pad Bank (RHYTHMER_PARITY.md, phase 1c). A tap picks the next used track (MOD_TRACK_SWITCH.md); Shift + a tap steps
++// the page's bank: the kit's next bank, A-H round (on Punch the other bank of punches; on Chop the next sixteen
++// slices; on the mixer its other row, shell/mixer_channels.h); with Seq held, the bank of patterns the pads launch.
++// The stock app (app_profile stock_controls) keeps a plain tap stepping the bank, Shift the previous one. Held: a pad
++// picks that track, Minus / Plus or the wheel jump banks (the screen stays the page's: Pad FX + Knob FX shows the
++// tracks); B2 MOVE moves a whole track to another pad, B3 COPY (or Shift + Erase, as printed) copies one, Erase + pad
++// clears one (shell/track_copy.cpp). One job a tap, acted on release: no double tap. MIDI thread. (The Tracks page
++// itself: Pad FX + Knob FX, shell/mix_hub.h.)
+ namespace rhythmer {
+ 
+ class Context;
 diff --git a/runtime/src/rhythmer/shell/stage_map.h b/runtime/src/rhythmer/shell/stage_map.h
 index ed1f74f..da04189 100644
 --- a/runtime/src/rhythmer/shell/stage_map.h
@@ -546,6 +1004,19 @@ index ed1f74f..da04189 100644
          do{sub=(sub+advance)%count;}while(++seen<count && stage_skips(g,group,sub,instrument));
          if(stage_skips(g,group,sub,instrument)){group=0;sub=0;}
      }
+diff --git a/runtime/src/rhythmer/shell/ui_state.h b/runtime/src/rhythmer/shell/ui_state.h
+index dccce72..54c08a4 100644
+--- a/runtime/src/rhythmer/shell/ui_state.h
++++ b/runtime/src/rhythmer/shell/ui_state.h
+@@ -416,7 +416,7 @@ struct UiState {
+     uint16_t song_step = 0, song_top = 0, song_permille = 0;
+     bool song_heard = false, song_stopped = false, song_ended = false, song_rendered = false;
+     uint8_t song_length = 4;    // bars
+-    // Issue 60 (shell/song_range.h): every lane at once (PAD BANK tap on Song), and the loop's start set by a LOOP tap
++    // Issue 60 (shell/song_range.h): every lane at once (Shift + PAD BANK tap on Song), and the loop's start set by a LOOP tap
+     // on empty time waiting for the tap that sets its end (-1 none).
+     bool song_all = false;
+     int16_t song_loop_in = -1;
 diff --git a/runtime/src/rhythmer/shell/undo_scope.cpp b/runtime/src/rhythmer/shell/undo_scope.cpp
 index 60a24db..e1aaeec 100644
 --- a/runtime/src/rhythmer/shell/undo_scope.cpp
