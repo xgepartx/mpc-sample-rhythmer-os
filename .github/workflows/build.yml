@@ -1,0 +1,62 @@
+# Builds RHYTHMER OS 0.5.0 for the MPC Sample on GitHub's free arm64 runner,
+# applies the mod patch on top, and uploads the binary.
+name: build arm64
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - name: Get this repo (the patch)
+        uses: actions/checkout@v4
+
+      - name: Get the 0.5.0 source and apply the mod
+        run: |
+          git clone --depth 1 https://github.com/JazzyRhythmer/mpc-sample-rhythmer-os.git source
+          cd source
+          git apply --verbose ../mod.patch
+
+      - name: Install the build packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config patch python3 \
+            libasound2-dev libsystemd-dev libdrm-dev libfreetype6-dev libfontconfig1-dev fonts-liberation \
+            g++-arm-linux-gnueabihf \
+            libgl1 libx11-6 libxext6 libxrandr2 libxcursor1 libxrender1 libxinerama1 libxi6 libxfixes3 \
+            libcairo2 libxcb1 libxcb-util1 libxcb-cursor0 libxcb-keysyms1 libxcb-xkb1 libxkbcommon-x11-0 \
+            libsndfile1 libsamplerate0 libfftw3-double3 libfftw3-single3 libssl-dev
+
+      - name: Link the pinned dependencies into the build
+        run: |
+          mkdir -p runtime/build/deps
+          for d in JUCE clap rubik fonts spleeterrt openblas quickjs schwung; do
+            [ -d "source/third_party/runtime/$d" ] && ln -s "$GITHUB_WORKSPACE/source/third_party/runtime/$d" "runtime/build/deps/$d" || true
+          done
+          ls runtime/build/deps || true
+
+      - name: Prepare fonts and support files
+        run: python3 src/rhythmer/dependencies.py || true
+        working-directory: source/runtime
+
+      - name: Build
+        run: make -j"$(nproc)" RHYTHMER_VERSION=0.5.0 build/rhythmer
+        working-directory: source/runtime
+
+      - name: Pack the binary
+        run: |
+          cp build/rhythmer sample-base
+          sha256sum sample-base > sample-base.sha256
+          tar czf rhythmer-arm64.tar.gz sample-base sample-base.sha256
+        working-directory: source/runtime
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rhythmer-arm64
+          path: source/runtime/rhythmer-arm64.tar.gz
+          if-no-files-found: error
