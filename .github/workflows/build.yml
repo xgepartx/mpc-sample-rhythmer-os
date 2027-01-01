@@ -38,8 +38,15 @@ jobs:
           ln -s "$GITHUB_WORKSPACE/source/third_party/runtime/JUCE" "source/runtime/build/deps/JUCE"
           ls -la source/runtime/build/deps
 
-      - name: Prepare the pinned dependencies (fonts, rubik, clap, stems, notes, iphone, quickjs, schwung)
-        run: python3 src/rhythmer/dependencies.py
+      - name: Prepare the pinned dependencies (the module's own prepare())
+        run: |
+          python3 - <<'EOF'
+          import importlib.util
+          spec = importlib.util.spec_from_file_location("rhythmer_deps", "src/rhythmer/dependencies.py")
+          m = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(m)
+          m.prepare(".")
+          EOF
         working-directory: source/runtime
 
       - name: Relax the two warnings GCC 15 makes fatal (requires as a field, a memmove false positive)
