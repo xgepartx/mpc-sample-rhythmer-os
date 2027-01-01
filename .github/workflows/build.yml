@@ -65,8 +65,8 @@ jobs:
 
       - name: Build the author's images (Debian bookworm, as docs/BUILD-0.5.0.md says)
         run: |
-          docker build -t sample-base-builder -f runtime/base/tools/Dockerfile runtime/base
-          docker build -t rhythmer-builder -f runtime/tools/plugin_support/Dockerfile runtime
+          docker build -t sample-base-builder -f source/runtime/base/tools/Dockerfile source/runtime/base
+          docker build -t rhythmer-builder -f source/runtime/tools/plugin_support/Dockerfile source/runtime
 
       - name: Build Rhythmer inside the image
         run: |
