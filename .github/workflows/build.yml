@@ -32,16 +32,8 @@ jobs:
             libcairo2 libxcb1 libxcb-util1 libxcb-cursor0 libxcb-keysyms1 libxcb-xkb1 libxkbcommon-x11-0 \
             libsndfile1 libsamplerate0 libfftw3-double3 libfftw3-single3 libssl-dev
 
-      - name: Link the pinned dependencies into the build
-        run: |
-          mkdir -p source/runtime/build/deps
-          for d in JUCE clap rubik fonts spleeterrt openblas quickjs schwung; do
-            [ -d "source/third_party/runtime/$d" ] && ln -s "$GITHUB_WORKSPACE/source/third_party/runtime/$d" "source/runtime/build/deps/$d" || true
-          done
-          ls source/runtime/build/deps || true
-
-      - name: Prepare fonts and support files
-        run: python3 src/rhythmer/dependencies.py || true
+      - name: Prepare the pinned dependencies (fonts, rubik, clap, stems, notes, iphone, quickjs, schwung)
+        run: python3 src/rhythmer/dependencies.py
         working-directory: source/runtime
 
       - name: Relax the two warnings GCC 15 makes fatal (requires as a field, a memmove false positive)
