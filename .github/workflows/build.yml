@@ -44,6 +44,11 @@ jobs:
         run: python3 src/rhythmer/dependencies.py || true
         working-directory: source/runtime
 
+      - name: Relax the two warnings GCC 15 makes fatal (requires as a field, a memmove false positive)
+        run: |
+          sed -i 's/-Wall -Wextra -Werror/-Wall -Wextra -Werror -Wno-error=c++20-compat -Wno-error=stringop-overflow/g' source/runtime/base/base.mk source/runtime/Makefile
+          grep -c 'Wno-error' source/runtime/base/base.mk source/runtime/Makefile
+
       - name: Build
         run: make -j"$(nproc)" RHYTHMER_VERSION=0.5.0 build/rhythmer
         working-directory: source/runtime
