@@ -34,11 +34,11 @@ jobs:
 
       - name: Link the pinned dependencies into the build
         run: |
-          mkdir -p runtime/build/deps
+          mkdir -p source/runtime/build/deps
           for d in JUCE clap rubik fonts spleeterrt openblas quickjs schwung; do
-            [ -d "source/third_party/runtime/$d" ] && ln -s "$GITHUB_WORKSPACE/source/third_party/runtime/$d" "runtime/build/deps/$d" || true
+            [ -d "source/third_party/runtime/$d" ] && ln -s "$GITHUB_WORKSPACE/source/third_party/runtime/$d" "source/runtime/build/deps/$d" || true
           done
-          ls runtime/build/deps || true
+          ls source/runtime/build/deps || true
 
       - name: Prepare fonts and support files
         run: python3 src/rhythmer/dependencies.py || true
