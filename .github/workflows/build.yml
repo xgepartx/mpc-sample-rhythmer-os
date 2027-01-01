@@ -1,5 +1,6 @@
 # Builds RHYTHMER OS 0.5.0 for the MPC Sample on GitHub's free arm64 runner,
-# applies the mod patch on top, and uploads the binary.
+# applies the mod patch, builds inside the author's Debian build images and
+# uploads the binary.
 name: build arm64
 
 on:
@@ -10,7 +11,7 @@ on:
 jobs:
   build:
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 120
+    timeout-minutes: 180
     steps:
       - name: Get this repo (the patch)
         uses: actions/checkout@v4
@@ -21,21 +22,10 @@ jobs:
           cd source
           git apply --verbose ../mod.patch
 
-      - name: Install the build packages
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config patch python3 \
-            libasound2-dev libsystemd-dev libdrm-dev libfreetype6-dev libfontconfig1-dev fonts-liberation \
-            g++-arm-linux-gnueabihf \
-            libgl1 libx11-6 libxext6 libxrandr2 libxcursor1 libxrender1 libxinerama1 libxi6 libxfixes3 \
-            libcairo2 libxcb1 libxcb-util1 libxcb-cursor0 libxcb-keysyms1 libxcb-xkb1 libxkbcommon-x11-0 \
-            libsndfile1 libsamplerate0 libfftw3-double3 libfftw3-single3 libssl-dev
-
-      - name: Link the JUCE submodule into the build (dependencies.py fetches everything else)
+      - name: Link the JUCE submodule into the build (relative: the container sees it too)
         run: |
           mkdir -p source/runtime/build/deps
-          ln -s "$GITHUB_WORKSPACE/source/third_party/runtime/JUCE" "source/runtime/build/deps/JUCE"
+          ln -sfn ../../third_party/runtime/JUCE source/runtime/build/deps/JUCE
           ls -la source/runtime/build/deps
 
       - name: Prepare the pinned dependencies (skip notes' TensorFlow model)
@@ -73,16 +63,19 @@ jobs:
           sed -i 's/-Wall -Wextra -Werror/-Wall -Wextra -Werror -Wno-error=c++20-compat -Wno-error=stringop-overflow/g' source/runtime/base/base.mk source/runtime/Makefile
           grep -c 'Wno-error' source/runtime/base/base.mk source/runtime/Makefile
 
-      - name: Build
-        run: make -j"$(nproc)" RHYTHMER_VERSION=0.5.0 build/rhythmer
-        working-directory: source/runtime
-
-      - name: Pack the binary
+      - name: Build the author's images (Debian bookworm, as docs/BUILD-0.5.0.md says)
         run: |
-          cp build/rhythmer sample-base
-          sha256sum sample-base > sample-base.sha256
-          tar czf rhythmer-arm64.tar.gz sample-base sample-base.sha256
-        working-directory: source/runtime
+          docker build -t sample-base-builder -f runtime/base/tools/Dockerfile runtime/base
+          docker build -t rhythmer-builder -f runtime/tools/plugin_support/Dockerfile runtime
+
+      - name: Build Rhythmer inside the image
+        run: |
+          docker run --rm -v "$GITHUB_WORKSPACE/source":/source -w /source/runtime rhythmer-builder sh -ec '
+            make -j"$(nproc)" RHYTHMER_VERSION=0.5.0 build/rhythmer
+            cp build/rhythmer sample-base
+            sha256sum sample-base > sample-base.sha256
+            tar czf rhythmer-arm64.tar.gz sample-base sample-base.sha256
+          '
 
       - uses: actions/upload-artifact@v4
         with:
