@@ -63,6 +63,14 @@ jobs:
           sed -i 's/-Wall -Wextra -Werror/-Wall -Wextra -Werror -Wno-error=c++20-compat -Wno-error=stringop-overflow/g' source/runtime/base/base.mk source/runtime/Makefile
           grep -c 'Wno-error' source/runtime/base/base.mk source/runtime/Makefile
 
+      - name: Diagnose the JUCE path (host and container)
+        run: |
+          ls source/third_party/runtime/ | head
+          ls source/third_party/runtime/JUCE | head -3
+          readlink -f source/runtime/build/deps/JUCE
+          ls source/runtime/build/deps/JUCE/modules 2>&1 | head -3
+          docker run --rm -v "$GITHUB_WORKSPACE/source":/source rhythmer-builder sh -ec 'readlink -f /source/runtime/build/deps/JUCE; ls /source/runtime/build/deps/JUCE/modules 2>&1 | head -3; ls /source/third_party/runtime/JUCE | head -3'
+
       - name: Build the author's images (Debian bookworm, as docs/BUILD-0.5.0.md says)
         run: |
           docker build -t sample-base-builder -f source/runtime/base/tools/Dockerfile source/runtime/base
