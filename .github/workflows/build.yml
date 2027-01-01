@@ -22,7 +22,7 @@ jobs:
           cd source
           git apply --verbose ../mod.patch
 
-      - name: Link the JUCE submodule into the build (relative: the container sees it too)
+      - name: Link the JUCE submodule into the build (relative, so the container sees it)
         run: |
           mkdir -p source/runtime/build/deps
           ln -sfn ../../third_party/runtime/JUCE source/runtime/build/deps/JUCE
