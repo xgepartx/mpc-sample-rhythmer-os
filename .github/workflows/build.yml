@@ -17,7 +17,7 @@ jobs:
 
       - name: Get the 0.5.0 source and apply the mod
         run: |
-          git clone --depth 1 https://github.com/JazzyRhythmer/mpc-sample-rhythmer-os.git source
+          git clone --depth 1 --recurse-submodules --shallow-submodules https://github.com/JazzyRhythmer/mpc-sample-rhythmer-os.git source
           cd source
           git apply --verbose ../mod.patch
 
