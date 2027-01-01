@@ -79,6 +79,12 @@ jobs:
       - name: Build Rhythmer inside the image
         run: |
           docker run --rm -v "$GITHUB_WORKSPACE/source":/source -w /source/runtime rhythmer-builder sh -ec '
+            mkdir -p build/deps
+            ln -sfn /source/third_party/runtime/JUCE build/deps/JUCE
+            echo "=== what make sees ==="
+            ls -la build/deps/ | head
+            ls build/deps/JUCE/modules | head -3
+            echo "=== building ==="
             make -j"$(nproc)" RHYTHMER_VERSION=0.5.0 build/rhythmer
             cp build/rhythmer sample-base
             sha256sum sample-base > sample-base.sha256
